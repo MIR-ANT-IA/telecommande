@@ -1,6 +1,6 @@
 // JARVIS sur l'iPhone. Les clés sont créées ici et sur le Mac, jamais envoyées ; le navigateur refuse de les laisser ressortir. Aucune information du Mac n'est écrite sur le téléphone.
 'use strict';
-const RELAIS='https://ntfy.sh',AL='0123456789ABCDEFGHJKMNPQRSTVWXYZ',T8=s=>new TextEncoder().encode(s),S=crypto.subtle,$=i=>document.getElementById(i);
+const RELAIS='https://telecommande-relais.antenne-7k2m9q.workers.dev',AL='0123456789ABCDEFGHJKMNPQRSTVWXYZ',T8=s=>new TextEncoder().encode(s),S=crypto.subtle,$=i=>document.getElementById(i);
 const b64=b=>{let s='';for(const x of new Uint8Array(b))s+=String.fromCharCode(x);return btoa(s).replace(/\+/g,'-').replace(/\//g,'_').replace(/=/g,'')},
 de64=s=>Uint8Array.from(atob(s.replace(/-/g,'+').replace(/_/g,'/')),c=>c.charCodeAt(0)),
 colle=(...L)=>{const r=new Uint8Array(L.reduce((n,x)=>n+x.length,0));let p=0;for(const x of L){r.set(x,p);p+=x.length}return r},
@@ -22,10 +22,13 @@ async function ferme(v,o){const z=await passe(T8(JSON.stringify(o)),new Compress
   p[0]=z.length>>8;p[1]=z.length&255;p.set(z,2);const iv=crypto.getRandomValues(new Uint8Array(12));return b64(colle(iv,new Uint8Array(await S.encrypt({name:'AES-GCM',iv,additionalData:T8('jarvis1|'+v.sujet)},v.cle,p))))}
 async function ouvre(v,s){try{const d=de64(s),p=new Uint8Array(await S.decrypt({name:'AES-GCM',iv:d.slice(0,12),additionalData:T8('jarvis1|'+v.sujet)},v.cle,d.slice(12)));
   return JSON.parse(new TextDecoder().decode(await passe(p.slice(2,2+(p[0]<<8|p[1])),new DecompressionStream('deflate-raw'))))}catch{return null}}
-async function poste(v,o){const r=await fetch(`${RELAIS}/${v.sujet}?cache=no&firebase=no`,{method:'POST',body:await ferme(v,o),credentials:'omit',referrerPolicy:'no-referrer'});if(!r.ok)throw Error(r.status===429?'Trop de messages aujourd’hui. Réessaie dans quelques minutes.':'Le relais ne répond pas.')}
-// le navigateur abandonne après une erreur du relais : on rouvre, de moins en moins vite
-function ecoute(v,f,pret){let e,fini=false,mt,d=2000;const ouvrir=()=>{e=new EventSource(`${RELAIS}/${v.sujet}/sse`);e.addEventListener('open',m=>{if(m.data){d=2000;pret&&pret()}});e.onmessage=async m=>{let d;try{d=JSON.parse(m.data)}catch{return}if(d.event==='message'){const o=await ouvre(v,d.message);if(o)f(o)}};
-  e.onerror=()=>{if(!fini&&e.readyState===2){clearTimeout(mt);mt=setTimeout(ouvrir,d);d=Math.min(d*2,60000)}}};ouvrir();return{close(){fini=true;clearTimeout(mt);e.close()}}}
+async function poste(v,o){let r;const m=await ferme(v,o);try{r=await fetch(`${RELAIS}/${v.sujet}`,{method:'POST',body:m,credentials:'omit',referrerPolicy:'no-referrer'})}catch{throw Error('Le relais ne répond pas. Vérifie internet, puis réessaie.')}if(!r.ok)throw Error(r.status===429?'Trop de messages d’un coup. Réessaie dans une minute.':'Le relais a refusé le message ('+r.status+').')}
+// connexion permanente : un signe de vie toutes les 25 s ; perdue, on la rouvre, de moins en moins vite
+function ecoute(v,f,pret){let e=null,fini=false,mt,bat,d=2000;const ouvrir=()=>{const w=e=new WebSocket(RELAIS.replace('http','ws')+'/'+v.sujet);let vivant=true;
+  const perdu=()=>{if(fini||w!==e)return;e=null;clearInterval(bat);w.close();clearTimeout(mt);mt=setTimeout(ouvrir,d);d=Math.min(d*2,60000)};
+  w.onopen=()=>{if(w!==e)return;d=2000;bat=setInterval(()=>{if(!vivant)return perdu();vivant=false;w.send('ping')},25000);pret&&pret()};w.onclose=w.onerror=perdu;
+  w.onmessage=async m=>{vivant=true;if(m.data==='pong'||fini||w!==e)return;const o=await ouvre(v,m.data);if(o&&!fini)f(o)}};
+  ouvrir();return{close(){fini=true;clearTimeout(mt);clearInterval(bat);e?.close()}}}
 
 // ── état et ordres
 let K=null,E=null,flux=null,vuT=0,dernier=0,attente=new Map,fermeCode=null,brouillon='',choix={};
@@ -87,11 +90,11 @@ async function abonne(){try{if(await Notification.requestPermission()!=='granted
 async function graine(t){t=t.toUpperCase().replace(/[\s-]/g,'').replace(/O/g,'0').replace(/[IL]/g,'1');if(!/^[0-9A-HJKMNP-TV-Z]{30}$/.test(t))return null;let v=0,b=0;const r=[];for(const c of t.slice(0,26)){v=v<<5|AL.indexOf(c);b+=5;if(b>=8){b-=8;r.push(v>>b&255);v&=(1<<b)-1}}
   const s=new Uint8Array(r.slice(0,16)),h=new Uint8Array(await S.digest('SHA-256',s)),n=h[0]*65536+h[1]*256+h[2];return[0,1,2,3].map(i=>AL[n>>19-5*i&31]).join('')===t.slice(26)?s:null}
 let camera=null;function coupeCamera(){camera?.getTracks().forEach(t=>t.stop());camera=null}
-function accueil(erreur){coupeCamera();const s=carte();s.append(el('h3','','Relier ce téléphone à ton Mac'),el('p','','Sur le Mac, ouvre JARVIS, touche l’engrenage, puis « JARVIS sur mon iPhone ». Un code apparaît.'));if(erreur)s.append(el('p','err',erreur));
+function accueil(erreur){coupeCamera();const s=carte();s.append(el('h3','','Relier ce téléphone à ton Mac'),el('p','','Sur le Mac, ouvre JARVIS, touche l’engrenage, puis « JARVIS sur mon iPhone ». Choisis ton code à 6 chiffres et touche « Relier mon iPhone » : le code à scanner apparaît.'));if(erreur)s.append(el('p','err',erreur));
   const r=el('div','rang');r.append(bt('Scanner le code',scanne,'fort'),bt('Le taper',tape));s.append(r);$('m').replaceChildren(s);lien()}
 function tape(){coupeCamera();const s=carte(),i=el('input');i.id='saisie';i.autocomplete='off';i.autocapitalize='characters';i.spellcheck=false;i.setAttribute('autocorrect','off');i.setAttribute('aria-label','Code affiché sur le Mac');const r=el('div','rang');
   r.append(bt('Retour',()=>accueil()),bt('Relier',async()=>{const g=await graine(i.value);if(!g)return dis('Ce code n’est pas bon. Vérifie chaque signe.');await associe(g)},'fort'));s.append(el('h3','','Tape le code affiché sur le Mac'),el('p','gris','30 signes. Les espaces ne comptent pas.'),i,r);$('m').replaceChildren(s);i.focus()}
-async function scanne(){const s=carte(),v=el('video'),r=el('div','rang');v.playsInline=true;v.muted=true;v.setAttribute('playsinline','');r.append(bt('Retour',()=>accueil()),bt('Le taper',tape));s.append(el('h3','','Vise le code affiché sur le Mac'),v,r);
+async function scanne(){const s=carte(),v=el('video'),r=el('div','rang');v.playsInline=true;v.muted=true;v.setAttribute('playsinline','');r.append(bt('Retour',()=>accueil()),bt('Le taper',tape));s.append(el('h3','','Vise le code affiché sur le Mac'),v,el('p','gris','C’est celui qui apparaît après « Relier mon iPhone ». Celui de l’étape 1 sert seulement à installer l’application.'),r);
   try{camera=await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment',width:{ideal:1280},height:{ideal:720}},audio:false})}catch{return accueil('La caméra n’est pas autorisée. Tu peux taper le code à la place.')}
   $('m').replaceChildren(s);v.srcObject=camera;await v.play().catch(()=>{});const c=document.createElement('canvas'),x=c.getContext('2d',{willReadFrequently:true}),moi=camera;let trouve='';
   const forme=t=>/^[0-9A-HJKMNP-TV-Z]{30}$/.test(t)&&(trouve=t);
